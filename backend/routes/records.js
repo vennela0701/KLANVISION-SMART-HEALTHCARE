@@ -1,6 +1,133 @@
-import {Router} from 'express'; import Record from '../models/Record.js'; import {protect} from '../middleware/auth.js';
-const r=Router();
-r.get('/',async(req,res)=>{try{const q=req.query.q?{$or:[{title:{$regex:req.query.q,$options:'i'}},{description:{$regex:req.query.q,$options:'i'}},{category:{$regex:req.query.q,$options:'i'}}]}:{};res.json(await Record.find(q).populate('owner','name role').sort({createdAt:-1}));}catch(e){res.status(500).json({message:'Unable to fetch records'});}});
-r.post('/',protect,async(req,res)=>{try{const {title,description,category}=req.body;if(!title?.trim()||!description?.trim())return res.status(400).json({message:'Title and description are required'});res.status(201).json(await Record.create({title,description,category,owner:req.user.id}));}catch(e){res.status(500).json({message:'Unable to create record'});}});
-r.patch('/:id',protect,async(req,res)=>{try{const item=await Record.findById(req.params.id);if(!item)return res.status(404).json({message:'Record not found'});if(String(item.owner)!==req.user.id&&req.user.role!=='admin')return res.status(403).json({message:'Not allowed'});if(req.body.status)item.status=req.body.status;await item.save();res.json(item);}catch(e){res.status(400).json({message:'Invalid record/update'});}});
-r.delete('/:id',protect,async(req,res)=>{try{const item=await Record.findById(req.params.id);if(!item)return res.status(404).json({message:'Record not found'});if(String(item.owner)!==req.user.id&&req.user.role!=='admin')return res.status(403).json({message:'Not allowed'});await item.deleteOne();res.json({message:'Deleted'});}catch(e){res.status(400).json({message:'Invalid record'});}}); export default r;
+import { Router } from 'express';
+import Record from '../models/Record.js';
+import { protect, authorize } from '../middleware/auth.js';
+
+const r = Router();
+
+const allowedStatuses = [
+  'Open',
+  'In Progress',
+  'Completed',
+  'Cancelled'
+];
+
+// Admin: View and search all records
+r.get('/', protect, authorize('admin'), async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+
+    // Escape special regex characters
+    const safeQuery = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    const filter = q
+      ? {
+          $or: [
+            { title: { $regex: safeQuery, $options: 'i' } },
+            { description: { $regex: safeQuery, $options: 'i' } },
+            { category: { $regex: safeQuery, $options: 'i' } }
+          ]
+        }
+      : {};
+
+    const records = await Record.find(filter)
+      .populate('owner', 'name role')
+      .sort({ createdAt: -1 });
+
+    return res.json(records);
+  } catch (error) {
+    console.error('Fetch records error:', error.message);
+    return res.status(500).json({
+      message: 'Unable to fetch records.'
+    });
+  }
+});
+
+// Admin: Create a record
+r.post('/', protect, authorize('admin'), async (req, res) => {
+  try {
+    const { title, description, category } = req.body;
+
+    if (
+      typeof title !== 'string' ||
+      !title.trim() ||
+      typeof description !== 'string' ||
+      !description.trim()
+    ) {
+      return res.status(400).json({
+        message: 'Title and description are required.'
+      });
+    }
+
+    const record = await Record.create({
+      title: title.trim(),
+      description: description.trim(),
+      category:
+        typeof category === 'string' && category.trim()
+          ? category.trim()
+          : 'General',
+      owner: req.user.id
+    });
+
+    return res.status(201).json(record);
+  } catch (error) {
+    console.error('Create record error:', error.message);
+    return res.status(500).json({
+      message: 'Unable to create record.'
+    });
+  }
+});
+
+// Admin: Update a record
+r.patch('/:id', protect, authorize('admin'), async (req, res) => {
+  try {
+    const { status } = req.body;
+
+    if (!allowedStatuses.includes(status)) {
+      return res.status(400).json({
+        message: 'Invalid record status.'
+      });
+    }
+
+    const record = await Record.findByIdAndUpdate(
+      req.params.id,
+      { status },
+      { new: true, runValidators: true }
+    );
+
+    if (!record) {
+      return res.status(404).json({
+        message: 'Record not found.'
+      });
+    }
+
+    return res.json(record);
+  } catch (error) {
+    console.error('Update record error:', error.message);
+    return res.status(400).json({
+      message: 'Unable to update record.'
+    });
+  }
+});
+
+// Admin: Delete a record
+r.delete('/:id', protect, authorize('admin'), async (req, res) => {
+  try {
+    const record = await Record.findByIdAndDelete(req.params.id);
+
+    if (!record) {
+      return res.status(404).json({
+        message: 'Record not found.'
+      });
+    }
+
+    return res.json({
+      message: 'Record deleted successfully.'
+    });
+  } catch (error) {
+    return res.status(400).json({
+      message: 'Unable to delete record.'
+    });
+  }
+});
+
+export default r;
